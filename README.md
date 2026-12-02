@@ -1,21 +1,38 @@
+# Checkmate – AI-Powered Task Management
+
 ## Предложение (Project Proposal)
 
-**Scope & Objective:**
-This project upgrades an existing FastAPI/VanillaJS task management architecture into an AI-driven productivity suite. The focus is on "depth over breadth" by tightly integrating an autonomous agent with our established backend CRUD operations.
+**Scope & Objective:** This project upgrades the existing **Checkmate** FastAPI/VanillaJS task management application into an AI-driven productivity suite. The focus is on depth, reliability, and error handling by integrating an autonomous agent directly with the existing backend API.
 
-**Core Use Case / Demo Scenario:**
-A user logs into Checkmate and uses the voice interface to request a schedule overview. The user then uploads a photo of a handwritten whiteboard plan. The AI agent analyzes the image, extracts the goals, and automatically invokes backend endpoints to create a new project with nested subtasks. Finally, the user asks the agent to find a specific task they completed "sometime last month," utilizing advanced retrieval to fetch the exact record.
+### Existing Baseline vs. New Coursework
+* **Pre-existing (Not for evaluation):** Core CRUD backend endpoints (FastAPI, SQLAlchemy, Pydantic), PostgreSQL/SQLite setup, VanillaJS frontend UI, authentication, and the existing Pytest suite.
+* **New for this course:** Autonomous AI agent with Tool Calling, Structured Outputs with error recovery, Vision-to-Subtasks pipeline, Speech-to-Text (STT) input, Hybrid RAG (SQL metadata filtering + embeddings), indirect prompt injection defenses with confirmation flows, and real-time token/cost tracking in the UI.
 
-**AI Techniques & Integration (Course Requirements):**
+### Team Responsibilities
+* **Виктор Иванов:** Autonomous agent orchestration, Tool Calling integration with FastAPI endpoints, Structured Outputs & error handling (retries, timeouts, rate limits), and Hybrid RAG (SQL filters + embeddings).
+* **Валери Кирилов:** Multimodality pipeline (Vision -> nested subtasks extraction & STT audio input), security controls (user-scoped permissions, confirmation flow for destructive actions, indirect prompt injection mitigation), and UI token/cost tracking.
 
-*   **Tool Calling & MCP (Model Context Protocol):** The AI acts as an autonomous agent, communicating with the PostgreSQL database through a standardized MCP server. It maps user intents directly to our existing FastAPI endpoints (e.g., `createItem`, `updateItem`).
-*   **Structured Outputs:** All agent interactions that mutate database state are strictly validated against our existing Pydantic schemas (e.g., `ItemCreate`, `ItemUpdate`) to guarantee zero schema mismatch errors or backend crashes.
-*   **Multimodality (Vision & Audio):** 
-    *   *Audio:* Real-time STT (Speech-to-Text) for user commands and TTS (Text-to-Speech) for the agent's responses, utilizing streaming to ensure low latency.
-    *   *Vision:* The ability to parse uploaded images (e.g., meeting notes) and automatically convert them into structured Parent/Child tasks.
-*   **Advanced RAG with Re-ranking:** Implemented to search through archived, completed, or soft-deleted tasks without hallucinating past events. Semantic search is paired with a re-ranking step to guarantee high-relevance retrieval.
-*   **Security (Prompt Injection Guardrails):** System prompts are hardened to reject malicious instructions (e.g., "Delete all my projects" or attempts to access the `/users/me` deletion endpoint).
-*   **Cost Management:** The UI includes a session metric that logs input/output tokens and displays the real-time accumulated cost (in USD) to the user.
+*(Коригирай разпределението на задачите между вас двамата, ако сте ги разделили по друг начин.)*
+
+### Core Use Case / Demo Scenario
+A user logs into Checkmate and uses the voice interface (STT) to request a schedule overview. Next, the user uploads a photo of a handwritten whiteboard plan; the AI agent analyzes the image, extracts the goals, and automatically invokes the FastAPI endpoints to create a new project with nested subtasks. Finally, the user asks the agent to find a specific task completed "sometime last month," combining SQL metadata filters (status and date range) with semantic search over embeddings to retrieve the relevant record.
+
+### AI Techniques & Integration (Course Requirements)
+* **Autonomous Agent & Tool Calling:** The AI acts as an autonomous agent using standard Tool Calling. All actions route strictly through the existing FastAPI endpoints (e.g., `createItem`, `updateItem`) rather than accessing PostgreSQL directly, preserving built-in authentication, authorization, and Pydantic validation. *(MCP is intentionally omitted since the tools are not exposed to external clients.)*
+* **Structured Outputs & Error Handling:** All state-mutating agent calls are validated against existing Pydantic schemas (e.g., `ItemCreate`, `ItemUpdate`). Because structured outputs do not eliminate runtime failures, the pipeline includes explicit recovery logic:
+  * **Validation errors:** Automatically retries the LLM call with the Pydantic validation error appended to the context.
+  * **Timeouts & rate limits:** Handled gracefully with clear, user-facing error messages in the UI.
+* **Multimodality (Vision & Audio):**
+  * **Vision -> Subtasks:** Parses uploaded images (e.g., whiteboards, meeting notes) and converts them into structured Parent/Child tasks and subtasks.
+  * **Audio (STT):** Speech-to-Text support for hands-free voice commands. *(Streaming TTS is omitted to focus effort on agent reliability and Vision-to-Subtasks.)*
+* **Hybrid RAG (SQL Metadata Filtering + Embeddings):** Combines deterministic SQL filters (status, completion date, project ID) with vector embeddings for semantic search across archived, completed, or soft-deleted tasks. *(Re-ranking is omitted to keep scope focused.)*
+* **Security & Access Control:**
+  * **Least Privilege:** Every tool executes strictly with the authenticated user's permissions. Destructive account endpoints (e.g., `/users/me` deletion) are never exposed as agent tools.
+  * **Human-in-the-Loop:** Legitimate but destructive user requests (e.g., deleting projects or bulk tasks) require explicit user confirmation before execution.
+  * **Indirect Prompt Injection Defense:** Untrusted content extracted from uploaded images (Vision) or retrieved historical tasks (RAG) is treated strictly as data, preventing embedded instructions from hijacking agent tool calls.
+* **Cost Management:** The UI tracks input/output tokens per session and displays the accumulated cost (in USD) in real time.
+
+---
 
 ## Стартиране (How to Run)
 
@@ -23,37 +40,5 @@ The application is fully containerized. To run the project locally, follow these
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/ValeriSKirilov/fastapi-todo.git
+   git clone [https://github.com/ValeriSKirilov/fastapi-todo.git](https://github.com/ValeriSKirilov/fastapi-todo.git)
    cd fastapi-todo
-   ```
-
-2. **Set up environment variables:**
-   Do not commit real API keys. Copy the example file and populate it with your keys:
-   ```bash
-   cp .env.example .env
-   ```
-   *Ensure standard names like `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` are provided in the `.env` file.*
-
-3. **Start the application with Docker:**
-   ```bash
-   docker compose up --build
-   ```
-
-4. **Access the application:**
-   * **Frontend Interface:** Open your browser and go to `http://localhost:8000` (or the configured frontend port).
-   * **API Documentation (Swagger UI):** Open `http://localhost:8000/docs`.
-
-## Architecture & Tech Stack
-
-*   **Backend:** Python, FastAPI, SQLAlchemy, Pydantic
-*   **Database:** PostgreSQL (Production) / SQLite + PostgreSQL (Testing)
-*   **Frontend:** HTML5, CSS3, JavaScript (Reactive UI with standard DOM manipulation)
-*   **AI/LLM:** Integration with leading LLM APIs (OpenAI/Anthropic)
-*   **Infrastructure:** Docker, Docker Compose
-
-## Repository Structure
-
-*   `/app`: FastAPI backend, routers, models, schemas, and AI agent logic.
-*   `/frontend`: UI assets, reactive state management (`app.js`), and styles.
-*   `/tests`: Pytest suite including Happy Path, Sad Path, and Security validations.
-*   `docker-compose.yml` & `Dockerfile`: Container orchestration.
