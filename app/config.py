@@ -9,7 +9,10 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int
     FRONTEND_URL: str
     INTERNAL_API_KEY: str
-
+    OLLAMA_BASE_URL: str
+    OLLAMA_CHAT_MODEL: str
+    OLLAMA_EMBED_MODEL: str
+    INTERNAL_API_BASE_URL: str
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 

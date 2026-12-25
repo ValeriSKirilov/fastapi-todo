@@ -1,7 +1,7 @@
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Numeric, ForeignKey, Index
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
-
+from pgvector.sqlalchemy import Vector
 from ..database import Base
 
 
@@ -27,7 +27,7 @@ class Item(Base):
     parent_id = Column(Integer, ForeignKey("items.id"), nullable=True, index=True)
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), index=True, nullable=True)
     position = Column(Numeric, nullable=False)
-
+    embedding = Column(Vector(768),nullable=True)
     owner = relationship("User", back_populates="items")
     parent = relationship("Item", back_populates="children", remote_side=[id])
     children = relationship("Item", back_populates="parent")
