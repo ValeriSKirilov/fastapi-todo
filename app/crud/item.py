@@ -27,11 +27,11 @@ class InvalidNeighborError(Exception):
 
 def _would_create_cycle(db: Session, item_id: int, new_parent_id: int) -> bool:
     path_cte = (
-        db.query(Item)
+        db.query(Item.id, Item.parent_id)
         .filter(Item.id == new_parent_id)
         .cte(name="path_members_cte", recursive=True)
     )
-    recursive_q = db.query(Item).join(path_cte, Item.id == path_cte.c.parent_id)
+    recursive_q = db.query(Item.id, Item.parent_id).join(path_cte, Item.id == path_cte.c.parent_id)
     path_cte = path_cte.union(recursive_q)
 
     return db.query(path_cte).filter(path_cte.c.id == item_id).first() is not None
@@ -39,24 +39,24 @@ def _would_create_cycle(db: Session, item_id: int, new_parent_id: int) -> bool:
 
 def _get_all_descendants(db: Session, item_id: int) -> list[Item]:
     children_cte = (
-        db.query(Item)
+        db.query(Item.id)
         .filter(Item.parent_id == item_id)
         .cte(name="descendants_cte", recursive=True)
     )
-    recursive_q = db.query(Item).join(children_cte, Item.parent_id == children_cte.c.id)
+    recursive_q = db.query(Item.id).join(children_cte, Item.parent_id == children_cte.c.id)
     children_cte = children_cte.union(recursive_q)
 
-    return db.query(Item).from_statement(children_cte.select()).all()
+    return db.query(Item).join(children_cte, Item.id == children_cte.c.id).all()
 
 
 def _depth(db: Session, task_id: int) -> int:
     ancestors_cte = (
-        db.query(Item)
+        db.query(Item.id, Item.parent_id)
         .filter(Item.id == task_id, Item.is_deleted == False, Item.is_archived == False)
         .cte(name="ancestors_cte", recursive=True)
     )
     recursive_q = (
-        db.query(Item)
+        db.query(Item.id, Item.parent_id)
         .join(ancestors_cte, Item.id == ancestors_cte.c.parent_id)
         .filter(Item.is_deleted == False, Item.is_archived == False)
     )
@@ -67,7 +67,7 @@ def _depth(db: Session, task_id: int) -> int:
 
 def _height(db: Session, task_id: int) -> int:
     subtree_cte = (
-        db.query(Item, literal(1).label("level"))
+        db.query(Item.id, literal(1).label("level"))
         .filter(
             Item.parent_id == task_id,
             Item.is_deleted == False,
@@ -76,7 +76,7 @@ def _height(db: Session, task_id: int) -> int:
         .cte(name="subtree_cte", recursive=True)
     )
     recursive_q = (
-        db.query(Item, (subtree_cte.c.level + 1).label("level"))
+        db.query(Item.id, (subtree_cte.c.level + 1).label("level"))
         .join(subtree_cte, Item.parent_id == subtree_cte.c.id)
         .filter(Item.is_deleted == False, Item.is_archived == False)
     )
