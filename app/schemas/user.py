@@ -1,16 +1,21 @@
 import re
 from pathlib import Path
 from typing import Annotated
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, ValidationInfo
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+)
 from pydantic_core import PydanticCustomError
 
 _email_pattern = re.compile(
     r"^(?!.*\.\.)(?!.*\.@)(?!.*@\.)[^@\s\"()\[\];:,<>]+@[^@\s\"()\[\];:,<>]+\.[^@\s\"()\[\];:,<>]{2,}$"
 )
 
-_password_pattern = re.compile(
-    r"^(?=.*[^\W_0-9])(?=.*[0-9]).{8,}$"
-)
+_password_pattern = re.compile(r"^(?=.*[^\W_0-9])(?=.*[0-9]).{8,}$")
 
 
 def _check_email_format(email: str) -> str:
@@ -30,31 +35,44 @@ class PasswordValidationError(ValueError):
         self.code, self.message = code, message
 
 
-def _check_password_format(password: str, user_info: dict = None) -> str:
+def _check_password_format(password: str, user_info: dict | None = None) -> str:
     if not _password_pattern.fullmatch(password):
-        raise PasswordValidationError("validation.error.password_weak", "Use at least one letter and one number")
+        raise PasswordValidationError(
+            "validation.error.password_weak", "Use at least one letter and one number"
+        )
     if len(password.encode("utf-8")) > 72:
-        raise PasswordValidationError("validation.error.password_too_long", "This password is too long")
+        raise PasswordValidationError(
+            "validation.error.password_too_long", "This password is too long"
+        )
     if password.lower() in COMMON_PASSWORDS:
-        raise PasswordValidationError("validation.error.password_common", "This password is too common")
+        raise PasswordValidationError(
+            "validation.error.password_common", "This password is too common"
+        )
 
     if user_info is not None:
         password_lower = password.lower()
         email_local = user_info.get("email").split("@")[0].lower()
         personal = [
-            part for part in
-            (email_local, user_info.get("first_name").lower(), user_info.get("last_name").lower())
+            part
+            for part in (
+                email_local,
+                user_info.get("first_name").lower(),
+                user_info.get("last_name").lower(),
+            )
             if len(part) >= 3
         ]
         if any(part in password_lower for part in personal):
             raise PasswordValidationError(
-                "validation.error.password_personal", "Your password can't contain your name or email"
+                "validation.error.password_personal",
+                "Your password can't contain your name or email",
             )
 
     return password
 
 
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+Name = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+]
 
 
 class UserBase(BaseModel):
@@ -76,11 +94,14 @@ class UserCreate(UserBase):
     @classmethod
     def validate_password(cls, v: str, info: ValidationInfo) -> str:
         try:
-            return _check_password_format(v, {
-                "email": info.data.get("email", ''),
-                "first_name": info.data.get("first_name", ''),
-                "last_name": info.data.get("last_name", ''),
-            })
+            return _check_password_format(
+                v,
+                {
+                    "email": info.data.get("email", ""),
+                    "first_name": info.data.get("first_name", ""),
+                    "last_name": info.data.get("last_name", ""),
+                },
+            )
         except PasswordValidationError as e:
             raise PydanticCustomError(e.code, e.message)
 
@@ -102,6 +123,6 @@ class PasswordChange(BaseModel):
 
 class PasswordValidation(BaseModel):
     password: str
-    email: str = ''
-    first_name: str = ''
-    last_name: str = ''
+    email: str = ""
+    first_name: str = ""
+    last_name: str = ""
