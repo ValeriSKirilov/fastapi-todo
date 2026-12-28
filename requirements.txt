@@ -32,7 +32,6 @@ starlette==1.1.0
 typing-inspection==0.4.2
 typing_extensions==4.15.0
 uvicorn==0.47.0
-openai
-httpx
-pgvector
-faster-whisper
+faster-whisper==1.2.1
+openai==2.54.0
+pgvector==0.5.1

@@ -1,16 +1,131 @@
-from fastapi import APIRouter, Depends
-from ..ai.agent import  run_agent
-from ..dependencies.auth import get_current_user, oauth2_scheme
-from ..models.user import User
-from ..schemas.ai import ChatRequest, ChatResponse
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from sqlalchemy import update
+from sqlalchemy.orm import Session
+
+from app.ai.agent import run_agent
+from app.config import settings
+from app.database import get_db
+from app.dependencies.auth import get_current_user, oauth2_scheme
+from app.models.user import User
+from app.schemas.ai import (
+    ChatResponse,
+    ConfirmationPayload,
+    Message,
+    MutationFlags,
+    UsageInfo,
+    UsageResponse,
+)
+
+ALLOWED_IMAGE_TYPES = frozenset(["image/png", "image/jpeg", "image/webp"])
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
+
+def calculate_estimated_cost(prompt_tokens: int, completion_tokens: int) -> float:
+    cost = (prompt_tokens / 1_000_000) * settings.AI_REF_INPUT_COST_PER_1M + (
+        completion_tokens / 1_000_000
+    ) * settings.AI_REF_OUTPUT_COST_PER_1M
+    return round(cost, 6)
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
-    payload: ChatRequest,
-    current_user: User = Depends(get_current_user),
-    token: str = Depends(oauth2_scheme)
-):
-    result = await run_agent(payload.message, token)
-    return result
+    message: Annotated[Message, Form()],
+    current_user: Annotated[User, Depends(get_current_user)],
+    token: Annotated[str, Depends(oauth2_scheme)],
+    db: Annotated[Session, Depends(get_db)],
+    conversation_id: Annotated[str | None, Form()] = None,
+    image: Annotated[UploadFile | None, File()] = None,
+) -> ChatResponse:
+    image_bytes: bytes | None = None
+    image_mime: str | None = None
+
+    if image is not None:
+        try:
+            if image.content_type not in ALLOWED_IMAGE_TYPES:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid image type. Allowed types: {', '.join(sorted(ALLOWED_IMAGE_TYPES))}",
+                )
+
+            image_bytes = await image.read(MAX_IMAGE_BYTES + 1)
+            if len(image_bytes) > MAX_IMAGE_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail=f"Image size exceeds the maximum allowed size of {MAX_IMAGE_BYTES // (1024 * 1024)} MB.",
+                )
+            if not image_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Uploaded image file is empty.",
+                )
+            image_mime = image.content_type
+        finally:
+            await image.close()
+
+    normalized_conv_id = conversation_id.strip() or None if conversation_id else None
+
+    result = await run_agent(
+        message=message,
+        access_token=token,
+        user_id=current_user.id,
+        conversation_id=normalized_conv_id,
+        image_bytes=image_bytes,
+        image_mime=image_mime,
+    )
+
+    prompt_tokens = result["prompt_tokens"]
+    completion_tokens = result["completion_tokens"]
+
+    if prompt_tokens > 0 or completion_tokens > 0:
+        db.execute(
+            update(User)
+            .where(User.id == current_user.id)
+            .values(
+                total_prompt_tokens=User.total_prompt_tokens + prompt_tokens,
+                total_completion_tokens=User.total_completion_tokens
+                + completion_tokens,
+            )
+        )
+        db.commit()
+        db.refresh(current_user)
+
+    confirmation_data = result.get("confirmation")
+    confirmation = (
+        ConfirmationPayload(**confirmation_data) if confirmation_data else None
+    )
+
+    return ChatResponse(
+        conversation_id=result["conversation_id"],
+        reply=result["reply"],
+        status=result["status"],
+        confirmation=confirmation,
+        mutated=MutationFlags(**result["mutated"]),
+        usage=UsageInfo(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_prompt_tokens=current_user.total_prompt_tokens,
+            total_completion_tokens=current_user.total_completion_tokens,
+            estimated_cost_usd=calculate_estimated_cost(
+                current_user.total_prompt_tokens,
+                current_user.total_completion_tokens,
+            ),
+        ),
+    )
+
+
+@router.get("/usage", response_model=UsageResponse)
+def get_usage(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> UsageResponse:
+    return UsageResponse(
+        total_prompt_tokens=current_user.total_prompt_tokens,
+        total_completion_tokens=current_user.total_completion_tokens,
+        estimated_cost_usd=calculate_estimated_cost(
+            current_user.total_prompt_tokens,
+            current_user.total_completion_tokens,
+        ),
+    )

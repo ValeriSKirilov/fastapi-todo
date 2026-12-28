@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     OLLAMA_CHAT_MODEL: str
     OLLAMA_EMBED_MODEL: str
     INTERNAL_API_BASE_URL: str
+    AI_CHAT_TIMEOUT_SECONDS: float = 90.0
+    AI_REF_INPUT_COST_PER_1M: float = 0.15
+    AI_REF_OUTPUT_COST_PER_1M: float = 0.60
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 

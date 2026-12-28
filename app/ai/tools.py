@@ -1,6 +1,28 @@
-import httpx
 import json
+
+import httpx
+from openai.types.chat import ChatCompletionToolParam
+
 from app.config import settings
+
+_http_client: httpx.AsyncClient | None = None
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        _http_client = httpx.AsyncClient(
+            base_url=settings.INTERNAL_API_BASE_URL, timeout=15.0
+        )
+    return _http_client
+
+
+async def close_http_client() -> None:
+    global _http_client
+    if _http_client is not None and not _http_client.is_closed:
+        await _http_client.aclose()
+    _http_client = None
+
 
 def _format_response(response: httpx.Response) -> dict:
     """Extract the status code and JSON (or text fallback) body from an httpx response without raising on 4xx/5xx."""
@@ -11,17 +33,41 @@ def _format_response(response: httpx.Response) -> dict:
 
     return {"status_code": response.status_code, "data": body}
 
-async def list_items(access_token: str, limit: int | None = None)-> dict:
-    """Fetch the logged-in user's tasks from GET /items using their JWT token."""
-    headers = {"Authorization": f"Bearer {access_token}"}
-    params = {}
-    if limit is not None:
-        params["limit"] = limit
 
-    async with httpx.AsyncClient(base_url=settings.INTERNAL_API_BASE_URL, timeout=15.0) as client:
-        response = await client.get("/items", headers=headers, params=params)
+async def _request(
+    method: str,
+    path: str,
+    access_token: str,
+    *,
+    params: dict | None = None,
+    json: dict | None = None,
+) -> dict:
+    headers = {"Authorization": f"Bearer {access_token}"}
+    client = _get_http_client()
+
+    try:
+        response = await client.request(
+            method, path, headers=headers, params=params, json=json
+        )
+    except httpx.TimeoutException:
+        return {
+            "status_code": 504,
+            "data": {"error": "Internal API request timed out"},
+        }
+    except httpx.RequestError:
+        return {
+            "status_code": 503,
+            "data": {"error": "Internal API request failed"},
+        }
 
     return _format_response(response)
+
+
+async def list_items(access_token: str, limit: int | None = None) -> dict:
+    """Fetch the logged-in user's tasks from GET /items using their JWT token."""
+    params = {"limit": limit} if limit is not None else None
+    return await _request("GET", "/items", access_token, params=params)
+
 
 async def create_item(
     access_token: str,
@@ -31,10 +77,8 @@ async def create_item(
     due_date: str | None = None,
     parent_id: int | None = None,
     project_id: int | None = None,
-)-> dict:
+) -> dict:
     """Create a new task or subtask via POST /items, omitting any unset (None) fields."""
-    headers = {"Authorization": f"Bearer {access_token}"}
-
     raw_payload = {
         "title": title,
         "description": description,
@@ -44,30 +88,23 @@ async def create_item(
         "project_id": project_id,
     }
 
-    payload = {}
-    for k,v in raw_payload.items():
-        if v is not None:
-            payload[k] = v
+    payload = {k: v for k, v in raw_payload.items() if v is not None}
 
-    async with httpx.AsyncClient(base_url=settings.INTERNAL_API_BASE_URL, timeout=15.0) as client:
-        response = await client.post("/items", headers=headers, json=payload)
+    return await _request("POST", "/items", access_token, json=payload)
 
-    return _format_response(response)
 
 async def update_item(
     access_token: str,
     item_id: int,
-    title: str| None = None,
-    description: str| None = None,
-    is_done: bool| None = None,
-    is_important: bool| None = None,
-    is_archived: bool| None = None,
-    due_date: str| None = None,
-    project_id: int| None = None,
-)->dict:
+    title: str | None = None,
+    description: str | None = None,
+    is_done: bool | None = None,
+    is_important: bool | None = None,
+    is_archived: bool | None = None,
+    due_date: str | None = None,
+    project_id: int | None = None,
+) -> dict:
     """Partially update an existing task (PUT /items/{item_id}), sending only non-None fields."""
-    headers = {"Authorization": f"Bearer {access_token}"}
-
     raw_payload = {
         "title": title,
         "description": description,
@@ -78,69 +115,42 @@ async def update_item(
         "project_id": project_id,
     }
 
-    payload = {}
-    for k, v in raw_payload.items():
-        if v is not None:
-            payload[k] = v
+    payload = {k: v for k, v in raw_payload.items() if v is not None}
 
-    async with httpx.AsyncClient(base_url=settings.INTERNAL_API_BASE_URL, timeout=15.0) as client:
-        response = await client.put(f"/items/{item_id}", headers=headers, json=payload)
+    return await _request("PUT", f"/items/{item_id}", access_token, json=payload)
 
-    return _format_response(response)
 
-async def delete_item(
-    access_token: str,
-    item_id: int,
-)->dict:
-    """Soft-delete a task (DELETE /items/{item_id}), moving it to the Deleted/trash view."""
-    headers = {"Authorization": f"Bearer {access_token}"}
+async def delete_item(access_token: str, item_id: int) -> dict:
+    return await _request("DELETE", f"/items/{item_id}", access_token)
 
-    async with httpx.AsyncClient(base_url=settings.INTERNAL_API_BASE_URL, timeout=15.0) as client:
-        response = await client.delete(f"/items/{item_id}", headers=headers)
-
-    return _format_response(response)
 
 async def list_projects(
     access_token: str,
     limit: int | None = None,
-)->dict:
+) -> dict:
     """Fetch the logged-in user's projects (GET /projects), with an optional result limit."""
-    headers = {"Authorization": f"Bearer {access_token}"}
-    params = {}
-    if limit is not None:
-        params["limit"] = limit
+    params = {"limit": limit} if limit is not None else None
+    return await _request("GET", "/projects", access_token, params=params)
 
-    async with httpx.AsyncClient(base_url=settings.INTERNAL_API_BASE_URL, timeout=15.0) as client:
-        response = await client.get("/projects", headers=headers, params=params)
-
-    return _format_response(response)
 
 async def create_project(
     access_token: str,
     name: str,
-)->dict:
+) -> dict:
     """Create a new project folder for the logged-in user (POST /projects)."""
-    headers = {"Authorization": f"Bearer {access_token}"}
     payload = {"name": name}
+    return await _request("POST", "/projects", access_token, json=payload)
 
-    async with httpx.AsyncClient(base_url=settings.INTERNAL_API_BASE_URL, timeout=15.0) as client:
-        response = await client.post("/projects", headers=headers, json=payload)
-
-    return _format_response(response)
 
 async def update_project(
     access_token: str,
     project_id: int,
     name: str,
-)->dict:
+) -> dict:
     """Rename or update an existing project (PUT /projects/{project_id})."""
-    headers = {"Authorization": f"Bearer {access_token}"}
-    payload= {"name": name}
+    payload = {"name": name}
+    return await _request("PUT", f"/projects/{project_id}", access_token, json=payload)
 
-    async with httpx.AsyncClient(base_url=settings.INTERNAL_API_BASE_URL, timeout=15.0) as client:
-        response = await client.put(f"/projects/{project_id}", headers=headers, json=payload)
-
-    return _format_response(response)
 
 TOOL_REGISTRY = {
     "list_items": list_items,
@@ -151,6 +161,21 @@ TOOL_REGISTRY = {
     "create_project": create_project,
     "update_project": update_project,
 }
+
+MUTATING_ITEM_TOOLS = {
+    "create_item",
+    "update_item",
+    "delete_item",
+    "permanent_delete_item",
+    "restore_item",
+    "reorder_item",
+}
+
+MUTATING_PROJECT_TOOLS = {"create_project", "update_project", "delete_project"}
+
+DESTRUCTIVE_TOOLS = {"permanent_delete_item", "delete_project"}
+
+
 async def execute_tool(name: str, arguments: dict, access_token: str) -> str:
     """Run a registered tool by name and return the result (or error) as a JSON string."""
     func = TOOL_REGISTRY.get(name)
@@ -167,8 +192,7 @@ async def execute_tool(name: str, arguments: dict, access_token: str) -> str:
     return json.dumps(result)
 
 
-
-TOOLS = [
+TOOLS: list[ChatCompletionToolParam] = [
     {
         "type": "function",
         "function": {

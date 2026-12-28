@@ -31,7 +31,9 @@ def _would_create_cycle(db: Session, item_id: int, new_parent_id: int) -> bool:
         .filter(Item.id == new_parent_id)
         .cte(name="path_members_cte", recursive=True)
     )
-    recursive_q = db.query(Item.id, Item.parent_id).join(path_cte, Item.id == path_cte.c.parent_id)
+    recursive_q = db.query(Item.id, Item.parent_id).join(
+        path_cte, Item.id == path_cte.c.parent_id
+    )
     path_cte = path_cte.union(recursive_q)
 
     return db.query(path_cte).filter(path_cte.c.id == item_id).first() is not None
@@ -43,7 +45,9 @@ def _get_all_descendants(db: Session, item_id: int) -> list[Item]:
         .filter(Item.parent_id == item_id)
         .cte(name="descendants_cte", recursive=True)
     )
-    recursive_q = db.query(Item.id).join(children_cte, Item.parent_id == children_cte.c.id)
+    recursive_q = db.query(Item.id).join(
+        children_cte, Item.parent_id == children_cte.c.id
+    )
     children_cte = children_cte.union(recursive_q)
 
     return db.query(Item).join(children_cte, Item.id == children_cte.c.id).all()

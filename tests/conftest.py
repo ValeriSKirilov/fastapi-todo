@@ -3,6 +3,7 @@ import os
 from contextlib import contextmanager
 
 import pytest
+import sqlalchemy as sa
 from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, text
@@ -45,6 +46,8 @@ def engine():
                 "Refusing to run: the test database name must contain 'test'."
             )
         eng = create_engine(url)
+        with eng.begin() as conn:
+            conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS vector"))
 
     Base.metadata.drop_all(eng)
     Base.metadata.create_all(eng)
