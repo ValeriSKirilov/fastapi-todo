@@ -45,7 +45,7 @@ def engine():
             raise RuntimeError(
                 "Refusing to run: the test database name must contain 'test'."
             )
-        eng = create_engine(url)
+        eng = create_engine(url, connect_args={"connect_timeout": 3})
         with eng.begin() as conn:
             conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS vector"))
 
@@ -187,3 +187,8 @@ def item(db, user):
     db.commit()
     db.refresh(obj)
     return obj
+
+
+@pytest.fixture
+def disable_background_embedding_sync(monkeypatch):
+    monkeypatch.setattr("app.routers.item.sync_item_embedding", lambda item_id: None)

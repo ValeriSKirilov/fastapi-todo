@@ -12,7 +12,8 @@ def _get_http_client() -> httpx.AsyncClient:
     global _http_client
     if _http_client is None or _http_client.is_closed:
         _http_client = httpx.AsyncClient(
-            base_url=settings.INTERNAL_API_BASE_URL, timeout=15.0
+            base_url=settings.INTERNAL_API_BASE_URL,
+            timeout=settings.OLLAMA_EMBED_TIMEOUT_SECONDS,
         )
     return _http_client
 

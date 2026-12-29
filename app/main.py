@@ -4,10 +4,11 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .ai.client import client as ai_client
-from .ai.tools import close_http_client
-from .config import settings
-from .routers import ai, auth, internal, item, project, user
+from app.ai.client import client as ai_client
+from app.ai.tools import close_http_client
+from app.config import settings
+from app.routers import ai, auth, internal, item, project, user
+from app.services.embeddings import close_embed_client
 
 
 @asynccontextmanager
@@ -15,6 +16,7 @@ async def lifespan(app: FastAPI):
     yield
     await close_http_client()
     await ai_client.close()
+    close_embed_client()
 
 
 app = FastAPI(lifespan=lifespan)

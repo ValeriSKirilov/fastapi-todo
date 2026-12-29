@@ -1,10 +1,12 @@
-from typing import Annotated
-
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from datetime import datetime
 from decimal import Decimal
+from typing import Annotated
 
-Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+from pydantic import BaseModel, ConfigDict, StringConstraints
+
+Title = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
+]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=10000)]
 
 
@@ -46,3 +48,9 @@ class ItemReorder(BaseModel):
     parent_id: int | None = None
     before_id: int | None = None
     after_id: int | None = None
+
+
+class ItemSearchResult(ItemResponse):
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    similarity_score: float

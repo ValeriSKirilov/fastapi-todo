@@ -1,11 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from ..crud import item as crud
-from ..database import get_db
-from ..dependencies.auth import get_current_user
-from ..models.user import User
-from ..schemas.item import ItemCreate, ItemReorder, ItemResponse, ItemUpdate
+from app.crud import item as crud
+from app.database import get_db
+from app.dependencies.auth import get_current_user
+from app.models.user import User
+from app.schemas.item import ItemCreate, ItemReorder, ItemResponse, ItemUpdate
+from app.services.embeddings import sync_item_embedding
 
 router = APIRouter(
     prefix="/items",
@@ -46,15 +47,19 @@ def get_item(
 @router.post("", response_model=ItemResponse, status_code=status.HTTP_201_CREATED)
 def create_item(
     item: ItemCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     try:
-        return crud.create_item(db, item, current_user.id)
+        db_item = crud.create_item(db, item, current_user.id)
     except crud.InvalidParentError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except crud.InvalidProjectError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    background_tasks.add_task(sync_item_embedding, db_item.id)
+    return db_item
 
 
 @router.delete("/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -87,6 +92,7 @@ def permanent_delete(
 def update_item(
     item_id: int,
     new_item: ItemUpdate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -97,12 +103,15 @@ def update_item(
     except crud.InvalidProjectError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-    if item:
-        return item
-    else:
+    if not item:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Item not found"
         )
+
+    if {"title", "description"} & new_item.model_fields_set:
+        background_tasks.add_task(sync_item_embedding, item.id)
+
+    return item
 
 
 @router.post("/{item_id}/restore", response_model=ItemResponse)
