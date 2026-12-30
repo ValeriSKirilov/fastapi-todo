@@ -189,6 +189,6 @@ def item(db, user):
     return obj
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def disable_background_embedding_sync(monkeypatch):
     monkeypatch.setattr("app.routers.item.sync_item_embedding", lambda item_id: None)
