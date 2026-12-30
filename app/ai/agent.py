@@ -87,6 +87,9 @@ def build_system_prompt() -> str:
         f"Current UTC time: {now_utc}. Use this to resolve relative dates like 'today', 'tomorrow', or 'next Friday' into ISO-8601 timestamps.\n"
         "Use the provided tools to view, create, and manage the user's tasks and projects—never invent task or project IDs, "
         "or claim you created a task without calling a tool.\n"
+        "Prefer search_past_tasks over list_items whenever the user asks to find tasks by topic, keyword, past/completed/archived history, or date range; "
+        "reserve list_items for broad overviews of current tasks.\n"
+        "If search_past_tasks returns an empty list, tell the user honestly that no matching tasks were found instead of guessing.\n"
         "If a tool returns a 422 validation error or an invalid-argument error, read the error details, fix the arguments, and try the tool call again.\n"
         "If you cannot complete a request, explain clearly what went wrong."
     )
