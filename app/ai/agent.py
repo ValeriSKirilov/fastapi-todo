@@ -1,3 +1,4 @@
+import base64
 import json
 import uuid
 from collections import deque
@@ -5,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import openai
+from openai.types.chat import ChatCompletion
 
 from app.ai.client import client
 from app.ai.tools import (
@@ -14,10 +16,6 @@ from app.ai.tools import (
     execute_tool,
 )
 from app.config import settings
-
-import base64
-import json
-import uuid
 
 MAX_ITERATIONS = 10
 
@@ -117,7 +115,36 @@ def _record_mutation(
         if tool_name in MUTATING_PROJECT_TOOLS:
             mutated["projects"] = True
 
-async def _extract_image_context(image_bytes: bytes, image_mime: str)-> tuple[str, int, int]:
+async def _create_chat_completion(
+    messages: list[dict],
+    *,
+    tools: list | None = None,
+) -> tuple[ChatCompletion | None, str | None]:
+    """Call Ollama chat completions with unified error handling and response validation."""
+    kwargs: dict = {
+        "model": settings.OLLAMA_CHAT_MODEL,
+        "messages": messages,
+    }
+    if tools is not None:
+        kwargs["tools"] = tools
+
+    try:
+        response = await client.chat.completions.create(**kwargs)
+    except (openai.APITimeoutError, httpx.TimeoutException):
+        return None, "The AI took too long to respond. Please try again."
+    except openai.RateLimitError:
+        return None, "The AI is currently rate-limited. Please wait a moment and try again."
+    except openai.APIConnectionError:
+        return None, "Could not connect to the AI service. Please make sure Ollama is running."
+    except openai.APIStatusError:
+        return None, "The AI service encountered an error. Please try again."
+
+    if not response.choices:
+        return None, "The AI returned an empty response. Please try again."
+
+    return response, None
+
+async def _extract_image_context(image_bytes: bytes, image_mime: str) -> tuple[str, int, int, str | None]:
     encoded = base64.b64encode(image_bytes).decode("utf-8")
     data_uri = f"data:{image_mime};base64,{encoded}"
     messages = [
@@ -142,16 +169,15 @@ async def _extract_image_context(image_bytes: bytes, image_mime: str)-> tuple[st
         },
     ]
 
-    response = await client.chat.completions.create(
-        model=settings.OLLAMA_CHAT_MODEL,
-        messages=messages,
-    )
+    response, error = await _create_chat_completion(messages)
+    if error is not None or response is None:
+        return "", 0, 0, error
 
     extracted_text = (response.choices[0].message.content or "").strip()
     prompt_tokens = (response.usage.prompt_tokens or 0) if response.usage else 0
     completion_tokens = (response.usage.completion_tokens or 0) if response.usage else 0
 
-    return extracted_text, prompt_tokens, completion_tokens
+    return extracted_text, prompt_tokens, completion_tokens, None
 
 async def run_agent(
     message: str,
@@ -185,72 +211,36 @@ async def run_agent(
 
     effective_message = message
 
-
     if image_bytes is not None:
-        try:
-            extracted_text, vision_prompt_tokens, vision_completion_tokens = \
-                (await _extract_image_context(image_bytes, image_mime or "image/png"))
-        except (openai.APITimeoutError, httpx.TimeoutException):
-            return _result(
-                "The AI took too long to respond. Please try again.",
-                status="error",
-            )
-        except openai.RateLimitError:
-            return _result(
-                "The AI is currently rate-limited. Please wait a moment and try again.",
-                status="error",
-            )
-        except openai.APIConnectionError:
-            return _result(
-                "Could not connect to the AI service. Please make sure Ollama is running.",
-                status="error",
-            )
-        except openai.APIStatusError:
-            return _result(
-                "The AI service encountered an error. Please try again.",
-                status="error",
-            )
-
-    total_prompt_tokens += vision_prompt_tokens
-    total_completion_tokens += vision_completion_tokens
-
-    # TODO(security): wrap extracted_text with app.ai.security.wrap_untrusted_data()
-    if extracted_text:
-        effective_message = (
-            f"{message}\n\n[Extracted text from uploaded image]\n{extracted_text}"
+        extracted_text, vision_prompt_tokens, vision_completion_tokens, error = (
+            await _extract_image_context(image_bytes, image_mime or "image/png")
         )
+        if error is not None:
+            return _result(error, status="error")
+
+        total_prompt_tokens += vision_prompt_tokens
+        total_completion_tokens += vision_completion_tokens
+
+        # TODO(security): wrap extracted_text with app.ai.security.wrap_untrusted_data()
+        if extracted_text:
+            effective_message = (
+                f"{message}\n\n[Extracted text from uploaded image]\n{extracted_text}"
+            )
+        else:
+            effective_message = (
+                f"{message}\n\n[No readable text was found in the uploaded image]"
+            )
+
     messages = [
         {"role": "system", "content": build_system_prompt()},
         *history,
         {"role": "user", "content": effective_message},
     ]
 
-
     for _ in range(MAX_ITERATIONS):
-        try:
-            response = await client.chat.completions.create(
-                model=settings.OLLAMA_CHAT_MODEL, messages=messages, tools=TOOLS
-            )
-        except (openai.APITimeoutError, httpx.TimeoutException):
-            return _result(
-                "The AI took too long to respond. Please try again.",
-                status="error",
-            )
-        except openai.RateLimitError:
-            return _result(
-                "The AI is currently rate-limited. Please wait a moment and try again.",
-                status="error",
-            )
-        except openai.APIConnectionError:
-            return _result(
-                "Could not connect to the AI service. Please make sure Ollama is running.",
-                status="error",
-            )
-        except openai.APIStatusError:
-            return _result(
-                "The AI service encountered an error. Please try again.",
-                status="error",
-            )
+        response, error = await _create_chat_completion(messages, tools=TOOLS)
+        if error is not None or response is None:
+            return _result(error or "The AI service encountered an error.", status="error")
 
         if response.usage:
             total_prompt_tokens += response.usage.prompt_tokens or 0
