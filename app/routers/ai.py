@@ -9,17 +9,24 @@ from app.config import settings
 from app.database import get_db
 from app.dependencies.auth import get_current_user, oauth2_scheme
 from app.models.user import User
+from fastapi.concurrency import run_in_threadpool
+
+from app.ai.stt import transcribe_audio
+
 from app.schemas.ai import (
     ChatResponse,
     ConfirmationPayload,
     Message,
     MutationFlags,
+    TranscribeResponse,
     UsageInfo,
     UsageResponse,
 )
 
 ALLOWED_IMAGE_TYPES = frozenset(["image/png", "image/jpeg", "image/webp"])
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+ALLOWED_AUDIO_TYPES = frozenset(["audio/webm", "video/webm"])
+MAX_AUDIO_BYTES = 10 * 1024 * 1024 # 10 MB
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -129,3 +136,41 @@ def get_usage(
             current_user.total_completion_tokens,
         ),
     )
+
+@router.post("/transcribe", response_model=TranscribeResponse)
+async def transcribe(
+    audio: Annotated[UploadFile, File()],
+    _current_user: Annotated[User, Depends(get_current_user)],
+) -> TranscribeResponse:
+    """Validate an uploaded audio/webm clip (max 10 MB) and transcribe it to English text off the event loop. try:"""
+    try:
+        base_mime = (audio.content_type or "").split(";")[0].strip().lower()
+        if base_mime not in ALLOWED_AUDIO_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid audio type. Allowed types: {', '.join(sorted(ALLOWED_AUDIO_TYPES))}",
+            )
+
+        audio_bytes = await audio.read(MAX_AUDIO_BYTES + 1)
+        if len(audio_bytes) > MAX_AUDIO_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=f"Audio size exceeds the maximum allowed size of {MAX_AUDIO_BYTES // (1024 * 1024)} MB.",
+            )
+        if not audio_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded audio file is empty.",
+            )
+    finally:
+        await audio.close()
+
+    try:
+        text = await run_in_threadpool(transcribe_audio, audio_bytes)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not decode or transcribe the uploaded audio file.",
+        )
+
+    return TranscribeResponse(text=text)
