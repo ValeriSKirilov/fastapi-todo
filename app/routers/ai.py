@@ -1,10 +1,14 @@
+import logging
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.ai.agent import run_agent
+from app.ai.stt import STTModelLoadError, transcribe_audio
 from app.config import settings
 from app.database import get_db
 from app.dependencies.auth import get_current_user, oauth2_scheme
@@ -14,13 +18,18 @@ from app.schemas.ai import (
     ConfirmationPayload,
     Message,
     MutationFlags,
+    TranscribeResponse,
     UsageInfo,
     UsageResponse,
 )
 
+logger = logging.getLogger(__name__)
+
 ALLOWED_IMAGE_TYPES = frozenset(["image/png", "image/jpeg", "image/webp"])
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
-
+ALLOWED_AUDIO_TYPES = frozenset(["audio/webm", "video/webm"])
+MAX_AUDIO_BYTES = 10 * 1024 * 1024 # 10 MB
+_transcribe_semaphore = asyncio.Semaphore(1)
 router = APIRouter(prefix="/ai", tags=["ai"])
 
 
@@ -129,3 +138,49 @@ def get_usage(
             current_user.total_completion_tokens,
         ),
     )
+
+@router.post("/transcribe", response_model=TranscribeResponse)
+async def transcribe(
+    audio: Annotated[UploadFile, File()],
+    _current_user: Annotated[User, Depends(get_current_user)],
+) -> TranscribeResponse:
+    # Validate an uploaded audio/webm clip (max 10 MB) and transcribe it to English text off the event loop.
+    try:
+        base_mime = (audio.content_type or "").split(";")[0].strip().lower()
+        if base_mime not in ALLOWED_AUDIO_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid audio type. Allowed types: {', '.join(sorted(ALLOWED_AUDIO_TYPES))}",
+            )
+
+        audio_bytes = await audio.read(MAX_AUDIO_BYTES + 1)
+        if len(audio_bytes) > MAX_AUDIO_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=f"Audio size exceeds the maximum allowed size of {MAX_AUDIO_BYTES // (1024 * 1024)} MB.",
+            )
+        if not audio_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded audio file is empty.",
+            )
+    finally:
+        await audio.close()
+
+    try:
+        async with _transcribe_semaphore:
+            text = await run_in_threadpool(transcribe_audio, audio_bytes)
+    except STTModelLoadError:
+        logger.exception("Whisper model failed to load")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Speech-to-text service is currently unavailable. Please try again later.",
+        )
+    except Exception:
+        logger.exception("Audio transcription failed")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not decode or transcribe the uploaded audio file.",
+        )
+
+    return TranscribeResponse(text=text)
