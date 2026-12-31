@@ -1,5 +1,5 @@
-import logging
 import asyncio
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 ALLOWED_IMAGE_TYPES = frozenset(["image/png", "image/jpeg", "image/webp"])
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
 ALLOWED_AUDIO_TYPES = frozenset(["audio/webm", "video/webm"])
-MAX_AUDIO_BYTES = 10 * 1024 * 1024 # 10 MB
+MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MB
 _transcribe_semaphore = asyncio.Semaphore(1)
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -138,6 +138,7 @@ def get_usage(
             current_user.total_completion_tokens,
         ),
     )
+
 
 @router.post("/transcribe", response_model=TranscribeResponse)
 async def transcribe(
