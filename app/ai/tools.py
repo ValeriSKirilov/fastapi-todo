@@ -12,7 +12,8 @@ def _get_http_client() -> httpx.AsyncClient:
     global _http_client
     if _http_client is None or _http_client.is_closed:
         _http_client = httpx.AsyncClient(
-            base_url=settings.INTERNAL_API_BASE_URL, timeout=15.0
+            base_url=settings.INTERNAL_API_BASE_URL,
+            timeout=settings.OLLAMA_EMBED_TIMEOUT_SECONDS + 5,
         )
     return _http_client
 
@@ -179,6 +180,39 @@ async def reorder_item(
     payload = {k: v for k, v in raw_payload.items() if v is not None}
     return await _request("PATCH", f"/items/{item_id}/reorder", access_token, json=payload)
 
+async def search_past_tasks(
+    access_token: str,
+    query: str,
+    is_done: bool | None = None,
+    is_archived: bool | None = None,
+    is_deleted: bool | None = False,
+    is_important: bool | None = None,
+    project_id: int | None = None,
+    due_after: str | None = None,
+    due_before: str | None = None,
+    updated_after: str | None = None,
+    updated_before: str | None = None,
+    limit: int | None = None,
+) -> dict:
+    """Semantically search the logged-in user's tasks via GET /items/search with optional SQL filters."""
+    raw_params = {
+        "q": query,
+        "is_done": is_done,
+        "is_archived": is_archived,
+        "is_deleted": is_deleted,
+        "is_important": is_important,
+        "project_id": project_id,
+        "due_after": due_after,
+        "due_before": due_before,
+        "updated_after": updated_after,
+        "updated_before": updated_before,
+        "limit": limit,
+    }
+    params = {k: v for k, v in raw_params.items() if v is not None}
+
+    return await _request("GET", "/items/search", access_token, params=params)
+
+
 TOOL_REGISTRY = {
     "list_items": list_items,
     "create_item": create_item,
@@ -190,6 +224,7 @@ TOOL_REGISTRY = {
     "list_projects": list_projects,
     "create_project": create_project,
     "update_project": update_project,
+    "search_past_tasks": search_past_tasks,
     "delete_project": delete_project,
 }
 MUTATING_ITEM_TOOLS = {
@@ -226,8 +261,76 @@ TOOLS: list[ChatCompletionToolParam] = [
     {
         "type": "function",
         "function": {
+            "name": "search_past_tasks",
+            "description": (
+                "Semantically search the logged-in user's tasks by topic or meaning, "
+                "combined with optional filters for status (done, archived, deleted, important), "
+                "project_id, due date range, or last updated/completed date range. "
+                "Prefer this over list_items whenever the user asks to find specific tasks, "
+                "past/completed/archived work, or tasks matching a topic."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Natural-language topic or keywords describing the task to search for.",
+                    },
+                    "is_done": {
+                        "type": "boolean",
+                        "description": "Filter by completion status: true for completed tasks, false for active tasks. Omit to search both.",
+                    },
+                    "is_archived": {
+                        "type": "boolean",
+                        "description": "Filter by archive status: true for archived tasks, false for non-archived tasks. Omit to search both.",
+                    },
+                    "is_deleted": {
+                        "type": "boolean",
+                        "description": "Filter by soft-delete (Trash) status. Omit or set false normally; only set true when the user explicitly asks about deleted/trash tasks.",
+                    },
+                    "is_important": {
+                        "type": "boolean",
+                        "description": "Filter by importance flag: true for important tasks only, false for non-important tasks.",
+                    },
+                    "project_id": {
+                        "type": "integer",
+                        "description": "Optional ID of a project to restrict the search to.",
+                    },
+                    "due_after": {
+                        "type": "string",
+                        "description": "Only return tasks with due_date on or after this ISO-8601 timestamp (e.g., '2026-12-01T00:00:00Z').",
+                    },
+                    "due_before": {
+                        "type": "string",
+                        "description": "Only return tasks with due_date on or before this ISO-8601 timestamp (e.g., '2026-12-31T23:59:59Z').",
+                    },
+                    "updated_after": {
+                        "type": "string",
+                        "description": "Only return tasks updated or created on or after this ISO-8601 timestamp (useful for 'completed last month').",
+                    },
+                    "updated_before": {
+                        "type": "string",
+                        "description": "Only return tasks updated or created on or before this ISO-8601 timestamp.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Optional maximum number of matching tasks to return (1 to 20, defaults to 5).",
+                    },
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_items",
-            "description": "Retrieve the logged-in user's tasks. Use this when the user asks to see their tasks or when you need a task's ID before updating, deleting, or adding a subtask.",
+            "description": (
+                "Fetch a general overview of all the logged-in user's tasks. "
+                "Use ONLY when the user asks to see all their tasks or a broad overview. "
+                "Do NOT use this to find specific tasks by topic, keyword, status, or date—use search_past_tasks instead."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
