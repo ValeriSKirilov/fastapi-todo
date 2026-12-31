@@ -1,4 +1,5 @@
 import logging
+import threading
 
 import httpx
 from sqlalchemy import select
@@ -11,24 +12,32 @@ MAX_EMBED_CHARS = 4000
 EMBEDDING_DIM = 768
 
 _embed_client: httpx.Client | None = None
+_embed_client_lock = threading.Lock()
+
 logger = logging.getLogger(__name__)
 
 
 def _get_embed_client() -> httpx.Client:
     global _embed_client
-    if _embed_client is None or _embed_client.is_closed:
-        _embed_client = httpx.Client(
-            base_url=settings.OLLAMA_BASE_URL,
-            timeout=settings.OLLAMA_EMBED_TIMEOUT_SECONDS,
-        )
-    return _embed_client
+    client = _embed_client
+    if client is not None and not client.is_closed:
+        return client
+
+    with _embed_client_lock:
+        if _embed_client is None or _embed_client.is_closed:
+            _embed_client = httpx.Client(
+                base_url=settings.OLLAMA_BASE_URL,
+                timeout=settings.OLLAMA_EMBED_TIMEOUT_SECONDS,
+            )
+        return _embed_client
 
 
 def close_embed_client() -> None:
     global _embed_client
-    if _embed_client is not None and not _embed_client.is_closed:
-        _embed_client.close()
-    _embed_client = None
+    with _embed_client_lock:
+        if _embed_client is not None and not _embed_client.is_closed:
+            _embed_client.close()
+        _embed_client = None
 
 
 def build_item_document(title: str, description: str | None) -> str:
@@ -114,6 +123,9 @@ def sync_item_embedding(item_id: int, session_factory=SessionLocal) -> None:
 
         vector = embed_item_text(item.title, item.description)
         if vector is None:
+            if item.embedding is not None:
+                item.embedding = None
+                db.commit()
             logger.warning("Failed to generate embedding for item ID %s.", item_id)
             return
 
