@@ -152,6 +152,33 @@ async def update_project(
     payload = {"name": name}
     return await _request("PUT", f"/projects/{project_id}", access_token, json=payload)
 
+async def permanent_delete_item(access_token: str, item_id: int) -> dict:
+    """    Permanently erase an already soft-deleted task from Trash (DELETE /items/{item_id}/permanent)."""
+    return await _request("DELETE", f"/items/{item_id}/permanent", access_token)
+
+async def delete_project(access_token: str, project_id: int) -> dict:
+    """Permanently delete a project folder; its tasks remain intact with project_id cleared (DELETE /projects/{project_id})."""
+    return await _request("DELETE", f"/projects/{project_id}", access_token)
+
+async def restore_item(access_token: str, item_id: int) -> dict:
+    """Restore a soft-deleted task from Trash back to the active task list (POST /items/{item_id}/restore)."""
+    return await _request("POST", f"/items/{item_id}/restore", access_token)
+
+async def reorder_item(
+    access_token: str,
+    item_id: int,
+    parent_id: int | None = None,
+    before_id: int | None = None,
+    after_id: int | None = None,
+) -> dict:
+    """Move an active task to a new position or parent via PATCH /items/{item_id}/reorder."""
+    raw_payload = {
+        "parent_id": parent_id,
+        "before_id": before_id,
+        "after_id": after_id,
+    }
+    payload = {k: v for k, v in raw_payload.items() if v is not None}
+    return await _request("PATCH", f"/items/{item_id}/reorder", access_token, json=payload)
 
 async def search_past_tasks(
     access_token: str,
@@ -191,12 +218,15 @@ TOOL_REGISTRY = {
     "create_item": create_item,
     "update_item": update_item,
     "delete_item": delete_item,
+    "permanent_delete_item": permanent_delete_item,
+    "restore_item": restore_item,
+    "reorder_item": reorder_item,
     "list_projects": list_projects,
     "create_project": create_project,
     "update_project": update_project,
     "search_past_tasks": search_past_tasks,
+    "delete_project": delete_project,
 }
-
 MUTATING_ITEM_TOOLS = {
     "create_item",
     "update_item",
@@ -470,6 +500,106 @@ TOOLS: list[ChatCompletionToolParam] = [
                     },
                 },
                 "required": ["project_id", "name"],
+                "additionalProperties": False,
+            },
+        },
+    },
+{
+        "type": "function",
+        "function": {
+            "name": "permanent_delete_item",
+            "description": (
+                "Permanently and irreversibly erase a task from the database. "
+                "IMPORTANT: This ONLY works on tasks that are already soft-deleted in Trash (is_deleted must be true). "
+                "If a task is still active, you must call delete_item first, or inform the user it is not in Trash. "
+                "Never use this for normal deletion."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item_id": {
+                        "type": "integer",
+                        "description": "ID of the soft-deleted task in Trash to permanently delete.",
+                    },
+                },
+                "required": ["item_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_project",
+            "description": (
+                "Permanently delete an existing project folder for the logged-in user. "
+                "Tasks assigned to this project are not deleted, but they will be unassigned from the project (project_id becomes null). "
+                "Always call list_projects first if you do not know the exact project_id."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project_id": {
+                        "type": "integer",
+                        "description": "ID of the project to permanently delete.",
+                    },
+                },
+                "required": ["project_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "restore_item",
+            "description": (
+                "Restore a previously soft-deleted task from Trash back to the user's active task list "
+                "(and restore its subtasks if applicable). Only works on tasks that are currently soft-deleted."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item_id": {
+                        "type": "integer",
+                        "description": "ID of the soft-deleted task to restore from Trash.",
+                    },
+                },
+                "required": ["item_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "reorder_item",
+            "description": (
+                "Move a task to a new position in the task list or change its parent task "
+                "(e.g., turn a top-level task into a subtask, or place a task before/after a sibling task). "
+                "Only works on active tasks (not deleted or archived). Always call list_items first to get exact item and neighbor IDs."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item_id": {
+                        "type": "integer",
+                        "description": "ID of the active task to move or reorder.",
+                    },
+                    "parent_id": {
+                        "type": "integer",
+                        "description": "Optional ID of the new parent task if moving this item under a parent.",
+                    },
+                    "before_id": {
+                        "type": "integer",
+                        "description": "Optional ID of the sibling task to place this task immediately before.",
+                    },
+                    "after_id": {
+                        "type": "integer",
+                        "description": "Optional ID of the sibling task to place this task immediately after.",
+                    },
+                },
+                "required": ["item_id"],
                 "additionalProperties": False,
             },
         },
