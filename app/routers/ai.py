@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from typing import Annotated
 
@@ -7,8 +8,10 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from app.ai.agent import run_agent
+from app.ai.agent import conversation_store, run_agent
+from app.ai.security import confirmation_store
 from app.ai.stt import STTModelLoadError, transcribe_audio
+from app.ai.tools import MUTATING_ITEM_TOOLS, MUTATING_PROJECT_TOOLS, execute_tool
 from app.config import settings
 from app.database import get_db
 from app.dependencies.auth import get_current_user, oauth2_scheme
@@ -16,6 +19,7 @@ from app.models.user import User
 from app.schemas.ai import (
     ChatResponse,
     ConfirmationPayload,
+    ConfirmRequest,
     Message,
     MutationFlags,
     TranscribeResponse,
@@ -38,6 +42,21 @@ def calculate_estimated_cost(prompt_tokens: int, completion_tokens: int) -> floa
         completion_tokens / 1_000_000
     ) * settings.AI_REF_OUTPUT_COST_PER_1M
     return round(cost, 6)
+
+
+def _build_usage_info(
+    current_user: User, prompt_tokens: int = 0, completion_tokens: int = 0
+) -> UsageInfo:
+    return UsageInfo(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_prompt_tokens=current_user.total_prompt_tokens,
+        total_completion_tokens=current_user.total_completion_tokens,
+        estimated_cost_usd=calculate_estimated_cost(
+            current_user.total_prompt_tokens,
+            current_user.total_completion_tokens,
+        ),
+    )
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -113,15 +132,10 @@ async def chat(
         status=result["status"],
         confirmation=confirmation,
         mutated=MutationFlags(**result["mutated"]),
-        usage=UsageInfo(
+        usage=_build_usage_info(
+            current_user,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            total_prompt_tokens=current_user.total_prompt_tokens,
-            total_completion_tokens=current_user.total_completion_tokens,
-            estimated_cost_usd=calculate_estimated_cost(
-                current_user.total_prompt_tokens,
-                current_user.total_completion_tokens,
-            ),
         ),
     )
 
@@ -185,3 +199,147 @@ async def transcribe(
         )
 
     return TranscribeResponse(text=text)
+
+
+def _build_confirmed_reply(tool_name: str, arguments: dict) -> str:
+    if tool_name == "permanent_delete_item":
+        return f"Permanently deleted task #{arguments.get('item_id')}."
+    if tool_name == "delete_project":
+        return f"Deleted project #{arguments.get('project_id')}."
+    if tool_name == "delete_item":
+        return f"Moved task #{arguments.get('item_id')} to Trash."
+    return f"Confirmed and completed '{tool_name}'."
+
+
+def _extract_tool_error(parsed: object) -> str:
+    fallback = "The confirmed action could not be completed."
+    if not isinstance(parsed, dict):
+        return fallback
+
+    data = parsed.get("data")
+    if isinstance(data, dict):
+        detail = data.get("detail") or data.get("error")
+        if isinstance(detail, str) and detail.strip():
+            return detail.strip()
+        if isinstance(detail, list) and detail:
+            return str(detail)
+
+    error = parsed.get("error")
+    if isinstance(error, str) and error.strip():
+        return error.strip()
+
+    if isinstance(data, str) and data.strip():
+        return data.strip()
+
+    return fallback
+
+
+@router.post("/confirm/{confirmation_id}", response_model=ChatResponse)
+async def confirm_action(
+    confirmation_id: str,
+    payload: ConfirmRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    token: Annotated[str, Depends(oauth2_scheme)],
+) -> ChatResponse:
+    pending = confirmation_store.consume(confirmation_id, current_user.id)
+    if pending is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Confirmation request not found or expired.",
+        )
+
+    if not payload.approved:
+        reply = f"Canceled: {pending.summary}"
+        conversation_store.append_turn(
+            current_user.id,
+            pending.conversation_id,
+            f"[Canceled action: {pending.tool_name}]",
+            reply,
+        )
+        return ChatResponse(
+            conversation_id=pending.conversation_id,
+            reply=reply,
+            status="ok",
+            confirmation=None,
+            mutated=MutationFlags(),
+            usage=_build_usage_info(
+                current_user,
+                0,
+                0,
+            ),
+        )
+
+    tool_result_json = await execute_tool(
+        pending.tool_name,
+        pending.arguments,
+        token,
+    )
+    try:
+        tool_result = json.loads(tool_result_json)
+    except json.JSONDecodeError:
+        logger.error(
+            "Tool '%s' returned invalid JSON: %s",
+            pending.tool_name,
+            tool_result_json,
+        )
+        return ChatResponse(
+            conversation_id=pending.conversation_id,
+            reply=f"Action failed: Tool '{pending.tool_name}' returned unexpected output.",
+            status="error",
+            confirmation=None,
+            mutated=MutationFlags(),
+            usage=_build_usage_info(current_user, 0, 0),
+        )
+    if not isinstance(tool_result, dict):
+        logger.error(
+            "Tool '%s' returned non-dict JSON: %s",
+            pending.tool_name,
+            tool_result_json,
+        )
+        return ChatResponse(
+            conversation_id=pending.conversation_id,
+            reply=f"Action failed: Tool '{pending.tool_name}' returned unexpected output.",
+            status="error",
+            confirmation=None,
+            mutated=MutationFlags(),
+            usage=_build_usage_info(current_user, 0, 0),
+        )
+
+    status_code = tool_result.get("status_code", None)
+    if (
+        isinstance(status_code, int)
+        and not isinstance(status_code, bool)
+        and 200 <= status_code < 300
+    ):
+        mutated = MutationFlags(
+            items=pending.tool_name in MUTATING_ITEM_TOOLS,
+            projects=pending.tool_name in MUTATING_PROJECT_TOOLS,
+        )
+
+        reply = _build_confirmed_reply(pending.tool_name, pending.arguments)
+
+        conversation_store.append_turn(
+            current_user.id,
+            pending.conversation_id,
+            f"[Approved action: {pending.tool_name}]",
+            reply,
+        )
+
+        return ChatResponse(
+            conversation_id=pending.conversation_id,
+            reply=reply,
+            status="ok",
+            confirmation=None,
+            mutated=mutated,
+            usage=_build_usage_info(current_user, 0, 0),
+        )
+    else:
+        error_detail = _extract_tool_error(tool_result)
+        return ChatResponse(
+            conversation_id=pending.conversation_id,
+            reply=f"Action failed: {error_detail}",
+            status="error",
+            confirmation=None,
+            mutated=MutationFlags(),
+            usage=_build_usage_info(current_user, 0, 0),
+        )
