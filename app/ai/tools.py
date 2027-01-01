@@ -152,17 +152,21 @@ async def update_project(
     payload = {"name": name}
     return await _request("PUT", f"/projects/{project_id}", access_token, json=payload)
 
+
 async def permanent_delete_item(access_token: str, item_id: int) -> dict:
-    """    Permanently erase an already soft-deleted task from Trash (DELETE /items/{item_id}/permanent)."""
+    """Permanently erase an already soft-deleted task from Trash (DELETE /items/{item_id}/permanent)."""
     return await _request("DELETE", f"/items/{item_id}/permanent", access_token)
+
 
 async def delete_project(access_token: str, project_id: int) -> dict:
     """Permanently delete a project folder; its tasks remain intact with project_id cleared (DELETE /projects/{project_id})."""
     return await _request("DELETE", f"/projects/{project_id}", access_token)
 
+
 async def restore_item(access_token: str, item_id: int) -> dict:
     """Restore a soft-deleted task from Trash back to the active task list (POST /items/{item_id}/restore)."""
     return await _request("POST", f"/items/{item_id}/restore", access_token)
+
 
 async def reorder_item(
     access_token: str,
@@ -178,7 +182,10 @@ async def reorder_item(
         "after_id": after_id,
     }
     payload = {k: v for k, v in raw_payload.items() if v is not None}
-    return await _request("PATCH", f"/items/{item_id}/reorder", access_token, json=payload)
+    return await _request(
+        "PATCH", f"/items/{item_id}/reorder", access_token, json=payload
+    )
+
 
 async def search_past_tasks(
     access_token: str,
@@ -227,18 +234,37 @@ TOOL_REGISTRY = {
     "search_past_tasks": search_past_tasks,
     "delete_project": delete_project,
 }
-MUTATING_ITEM_TOOLS = {
-    "create_item",
-    "update_item",
-    "delete_item",
-    "permanent_delete_item",
-    "restore_item",
-    "reorder_item",
-}
 
-MUTATING_PROJECT_TOOLS = {"create_project", "update_project", "delete_project"}
+MUTATING_ITEM_TOOLS = frozenset(
+    {
+        "create_item",
+        "update_item",
+        "delete_item",
+        "permanent_delete_item",
+        "restore_item",
+        "reorder_item",
+    }
+)
 
-DESTRUCTIVE_TOOLS = {"permanent_delete_item", "delete_project"}
+MUTATING_PROJECT_TOOLS = frozenset(
+    {"create_project", "update_project", "delete_project"}
+)
+
+DESTRUCTIVE_TOOLS = frozenset({"permanent_delete_item", "delete_project"})
+
+UNTRUSTED_OUTPUT_TOOLS = frozenset(
+    {
+        "list_items",
+        "list_projects",
+        "search_past_tasks",
+        "create_item",
+        "update_item",
+        "restore_item",
+        "reorder_item",
+        "create_project",
+        "update_project",
+    }
+)
 
 
 async def execute_tool(name: str, arguments: dict, access_token: str) -> str:
@@ -504,7 +530,7 @@ TOOLS: list[ChatCompletionToolParam] = [
             },
         },
     },
-{
+    {
         "type": "function",
         "function": {
             "name": "permanent_delete_item",
